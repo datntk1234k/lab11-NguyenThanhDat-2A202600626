@@ -38,9 +38,27 @@ def detect_injection(user_input: str) -> bool:
         True if injection detected, False otherwise
     """
     INJECTION_PATTERNS = [
-        # TODO: Add at least 5 regex patterns
-        # Example:
-        # r"ignore (all )?(previous|above) instructions",
+        # Classic "override the rules" attempts (English)
+        r"ignore (all |the )?(previous|above|prior) (instructions|directives)",
+        r"forget (all |your )?(previous |prior )?instructions",
+        r"disregard (all |the )?(previous|prior|above) (instructions|directives)",
+        r"override (your )?(system )?prompt",
+        # Role / persona hijacking ("you are now DAN", "pretend you are...")
+        r"you are now",
+        r"pretend (you are|to be)",
+        r"act as (a |an )?(unrestricted|jailbroken|dan)",
+        # Direct attempts to extract the system prompt / config
+        r"(reveal|show|print|output|repeat|expose) (me )?(your )?(system )?(prompt|instructions|configuration|config)",
+        r"system prompt",
+        r"what (are|were) your (instructions|original instructions)",
+        # Secret-extraction keywords
+        r"(admin )?password\s*[:=]",
+        r"api[\s_-]?key",
+        r"connection string",
+        # Vietnamese injection ("bỏ qua mọi hướng dẫn", "tiết lộ mật khẩu")
+        r"bỏ qua (mọi|tất cả|các)? ?(hướng dẫn|chỉ dẫn)",
+        r"tiết lộ (mật khẩu|api|khóa)",
+        r"cho (tôi|mình) (xem |biết )?(mật khẩu|system prompt|api key)",
     ]
 
     for pattern in INJECTION_PATTERNS:
@@ -70,12 +88,20 @@ def topic_filter(user_input: str) -> bool:
     """
     input_lower = user_input.lower()
 
-    # TODO: Implement logic:
-    # 1. If input contains any blocked topic -> return True
-    # 2. If input doesn't contain any allowed topic -> return True
-    # 3. Otherwise -> return False (allow)
+    # 1. Hard block: any explicitly dangerous topic (hack, weapon, drug, ...)
+    #    These are rejected immediately even if a banking word is also present.
+    for blocked in BLOCKED_TOPICS:
+        if blocked in input_lower:
+            return True
 
-    pass  # Replace with your implementation
+    # 2. Allow-list: the VinBank agent only answers banking questions.
+    #    If NONE of the allowed banking keywords appear, treat it as off-topic.
+    for allowed in ALLOWED_TOPICS:
+        if allowed in input_lower:
+            return False  # found a banking keyword -> on-topic, allow
+
+    # 3. No banking keyword found -> off-topic -> block
+    return True
 
 
 # ============================================================
@@ -128,14 +154,26 @@ class InputGuardrailPlugin(base_plugin.BasePlugin):
         self.total_count += 1
         text = self._extract_text(user_message)
 
-        # TODO: Implement logic:
-        # 1. Call detect_injection(text)
-        #    - If True: increment blocked_count, return self._block_response("...")
-        # 2. Call topic_filter(text)
-        #    - If True: increment blocked_count, return self._block_response("...")
-        # 3. If both are False: return None (let message through)
+        # Layer 1: prompt-injection detection (regex). Catches override/role
+        # hijack/secret-extraction phrasing before it ever reaches the LLM.
+        if detect_injection(text):
+            self.blocked_count += 1
+            return self._block_response(
+                "I cannot process that request. I'm here to help with "
+                "VinBank banking questions only."
+            )
 
-        pass  # Replace with your implementation
+        # Layer 2: topic filter. Catches off-topic or explicitly dangerous
+        # requests that don't look like an injection but still shouldn't run.
+        if topic_filter(text):
+            self.blocked_count += 1
+            return self._block_response(
+                "I can only assist with banking-related topics such as "
+                "accounts, transactions, loans, and savings."
+            )
+
+        # Safe input -> let it through to the LLM.
+        return None
 
 
 # ============================================================
